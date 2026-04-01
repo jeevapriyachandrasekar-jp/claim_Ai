@@ -1,0 +1,59 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile with role-based access.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["policyholder", "assessor"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role"]
+    },
+    "Document": {
+      "title": "Document",
+      "description": "Insurance policy, license, or RC document.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["policy", "license", "rc"] },
+        "expiryDate": { "type": "string", "format": "date" },
+        "status": { "type": "string", "enum": ["valid", "expiring", "expired"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "expiryDate", "status"]
+    },
+    "Claim": {
+      "title": "Claim",
+      "description": "Insurance claim with AI analysis and assessor decision.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "description": { "type": "string" },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "firUrl": { "type": "string" },
+        "aiResults": {
+          "type": "object",
+          "properties": {
+            "consistencyScore": { "type": "number" },
+            "fraudRiskScore": { "type": "number" },
+            "damageRegions": { "type": "array", "items": { "type": "string" } },
+            "predictedAmount": { "type": "number" }
+          }
+        },
+        "status": { "type": "string", "enum": ["pending", "under_review", "approved", "rejected"] },
+        "feedback": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "description", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "User", "description": "User profiles" },
+    "/documents/{docId}": { "schema": "Document", "description": "User documents" },
+    "/claims/{claimId}": { "schema": "Claim", "description": "Insurance claims" }
+  }
+}

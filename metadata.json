@@ -1,0 +1,7 @@
+{
+  "name": "AutoClaim AI",
+  "description": "AI-powered vehicle insurance claim management system with policyholder and assessor portals.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
