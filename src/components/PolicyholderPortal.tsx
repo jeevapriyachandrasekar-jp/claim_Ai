@@ -1,16 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User } from 'firebase/auth';
-import { 
-  collection, 
-  query, 
-  where, 
-  onSnapshot, 
-  addDoc, 
-  deleteDoc, 
-  doc,
-  orderBy
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { documentApi, claimApi } from '../lib/api';
 import { 
   FileText, 
   Plus, 
@@ -22,12 +11,15 @@ import {
   ClipboardList,
   Calendar,
   Trash2,
-  ChevronRight
+  ChevronRight,
+  ShieldCheck,
+  Zap
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { format } from 'date-fns';
 import ClaimForm from './ClaimForm';
 import { cn, formatCurrency } from '../lib/utils';
+import { toast } from 'sonner';
 
 interface Document {
   id: string;
@@ -48,7 +40,7 @@ interface Claim {
   feedback?: string;
 }
 
-export default function PolicyholderPortal({ user }: { user: User }) {
+export default function PolicyholderPortal({ user, onLogout }: { user: any, onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'claims'>('dashboard');
   const [documents, setDocuments] = useState<Document[]>([]);
   const [claims, setClaims] = useState<Claim[]>([]);
@@ -56,26 +48,24 @@ export default function PolicyholderPortal({ user }: { user: User }) {
   const [isAddingDoc, setIsAddingDoc] = useState(false);
   const [newDoc, setNewDoc] = useState({ type: 'policy' as const, expiryDate: '' });
 
+  const fetchData = async () => {
+    try {
+      const [docs, cls] = await Promise.all([
+        documentApi.list(),
+        claimApi.list()
+      ]);
+      setDocuments(docs);
+      setClaims(cls);
+    } catch (error) {
+      console.error('Failed to fetch data', error);
+    }
+  };
+
   useEffect(() => {
-    const qDocs = query(collection(db, 'documents'), where('userId', '==', user.uid));
-    const unsubscribeDocs = onSnapshot(qDocs, (snapshot) => {
-      setDocuments(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Document)));
-    });
-
-    const qClaims = query(
-      collection(db, 'claims'), 
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubscribeClaims = onSnapshot(qClaims, (snapshot) => {
-      setClaims(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Claim)));
-    });
-
-    return () => {
-      unsubscribeDocs();
-      unsubscribeClaims();
-    };
-  }, [user.uid]);
+    fetchData();
+    const interval = setInterval(fetchData, 5000); // Poll for updates
+    return () => clearInterval(interval);
+  }, []);
 
   const handleAddDoc = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,18 +77,28 @@ export default function PolicyholderPortal({ user }: { user: User }) {
     if (diffDays < 0) status = 'expired';
     else if (diffDays <= 30) status = 'expiring';
 
-    await addDoc(collection(db, 'documents'), {
-      userId: user.uid,
-      type: newDoc.type,
-      expiryDate: newDoc.expiryDate,
-      status,
-      createdAt: new Date().toISOString()
-    });
-    setIsAddingDoc(false);
+    try {
+      await documentApi.create({
+        type: newDoc.type,
+        expiryDate: newDoc.expiryDate,
+        status
+      });
+      toast.success("Document added successfully!");
+      setIsAddingDoc(false);
+      fetchData();
+    } catch (error) {
+      toast.error("Failed to add document.");
+    }
   };
 
   const deleteDocument = async (id: string) => {
-    await deleteDoc(doc(db, 'documents', id));
+    try {
+      await documentApi.delete(id);
+      toast.success("Document removed.");
+      fetchData();
+    } catch (error) {
+      toast.error("Failed to remove document.");
+    }
   };
 
   return (
@@ -143,12 +143,12 @@ export default function PolicyholderPortal({ user }: { user: User }) {
               <UserCircle className="w-5 h-5 text-zinc-500" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold text-zinc-900 truncate">{user.displayName}</p>
+              <p className="text-sm font-semibold text-zinc-900 truncate">{user.name}</p>
               <p className="text-xs text-zinc-500 truncate">{user.email}</p>
             </div>
           </div>
           <button
-            onClick={() => auth.signOut()}
+            onClick={onLogout}
             className="w-full flex items-center gap-3 px-4 py-3 text-red-500 hover:bg-red-50 rounded-xl transition-all"
           >
             <LogOut className="w-5 h-5" />
@@ -219,6 +219,30 @@ export default function PolicyholderPortal({ user }: { user: User }) {
                 </p>
                 <p className="text-sm text-zinc-500 mt-1">Successfully settled</p>
               </div>
+            </div>
+
+            {/* Trust & Security Banner */}
+            <div className="bg-zinc-900 rounded-[2rem] p-8 text-white relative overflow-hidden">
+              <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-8">
+                <div className="flex items-center gap-6">
+                  <div className="w-16 h-16 bg-white/10 rounded-2xl flex items-center justify-center border border-white/10">
+                    <ShieldCheck className="w-8 h-8 text-green-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-bold">Your data is secured</h3>
+                    <p className="text-zinc-400 text-sm max-w-md">We use bank-grade encryption to protect your documents and personal information. Only authorized assessors can view your claim evidence.</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-4 bg-white/5 px-6 py-4 rounded-2xl border border-white/10">
+                  <Zap className="w-6 h-6 text-amber-400" />
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-400">AI Processing</p>
+                    <p className="text-sm font-bold">Active & Monitoring</p>
+                  </div>
+                </div>
+              </div>
+              {/* Decorative Background */}
+              <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl -mr-32 -mt-32" />
             </div>
 
             {/* Documents Section */}

@@ -1,17 +1,14 @@
 import React, { useState } from 'react';
-import { 
-  createUserWithEmailAndPassword, 
-  signInWithEmailAndPassword,
-  updateProfile,
-  GoogleAuthProvider,
-  signInWithPopup
-} from 'firebase/auth';
-import { doc, setDoc, getDoc, collection, addDoc } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { authApi, documentApi } from '../lib/api';
 import { Shield, Car, UserCircle, Mail, Lock, Loader2, Database } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { toast } from 'sonner';
 
-export default function Auth() {
+interface AuthProps {
+  onLogin: (user: any) => void;
+}
+
+export default function Auth({ onLogin }: AuthProps) {
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,46 +20,51 @@ export default function Auth() {
   const handleSeedData = async () => {
     setLoading(true);
     setError('');
+    const toastId = toast.loading("Seeding demo data...");
     try {
-      // 1. Create Demo Policyholder
+      // 1. Register Demo Policyholder
       const phEmail = `demo_user_${Math.floor(Math.random() * 1000)}@example.com`;
       const phPass = 'password123';
-      const phCred = await createUserWithEmailAndPassword(auth, phEmail, phPass);
-      await updateProfile(phCred.user, { displayName: 'Demo Policyholder' });
-      await setDoc(doc(db, 'users', phCred.user.uid), {
+      const phRes = await authApi.register({
         name: 'Demo Policyholder',
         email: phEmail,
-        role: 'policyholder',
-        createdAt: new Date().toISOString(),
+        password: phPass,
+        role: 'policyholder'
       });
 
-      // Add demo documents
-      await addDoc(collection(db, 'documents'), {
-        userId: phCred.user.uid,
+      // Add demo documents (need to set token temporarily)
+      const originalToken = localStorage.getItem('token');
+      localStorage.setItem('token', phRes.token);
+      await documentApi.create({
         type: 'policy',
         expiryDate: '2026-12-31',
-        status: 'valid',
-        createdAt: new Date().toISOString()
+        status: 'valid'
       });
+      if (originalToken) localStorage.setItem('token', originalToken);
+      else localStorage.removeItem('token');
 
-      // 2. Create Demo Assessor
+      // 2. Register Demo Assessor
       const asEmail = `demo_assessor_${Math.floor(Math.random() * 1000)}@example.com`;
       const asPass = 'password123';
-      const asCred = await createUserWithEmailAndPassword(auth, asEmail, asPass);
-      await updateProfile(asCred.user, { displayName: 'Demo Assessor' });
-      await setDoc(doc(db, 'users', asCred.user.uid), {
+      await authApi.register({
         name: 'Demo Assessor',
         email: asEmail,
-        role: 'assessor',
-        createdAt: new Date().toISOString(),
+        password: asPass,
+        role: 'assessor'
       });
 
-      alert(`Demo data created!\n\nPolicyholder: ${phEmail} / ${phPass}\nAssessor: ${asEmail} / ${asPass}`);
+      toast.success("Demo accounts created!", { id: toastId });
+      
+      // Show credentials in a more persistent toast or just set them
+      toast.info(`Policyholder: ${phEmail} / ${phPass}`, { duration: 10000 });
+      toast.info(`Assessor: ${asEmail} / ${asPass}`, { duration: 10000 });
+
       setEmail(phEmail);
       setPassword(phPass);
       setIsLogin(true);
     } catch (err: any) {
       setError(err.message);
+      toast.error("Failed to seed demo data.", { id: toastId });
     } finally {
       setLoading(false);
     }
@@ -74,46 +76,14 @@ export default function Auth() {
     setError('');
 
     try {
+      let response;
       if (isLogin) {
-        await signInWithEmailAndPassword(auth, email, password);
+        response = await authApi.login({ email, password });
       } else {
-        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-        await updateProfile(userCredential.user, { displayName: name });
-        await setDoc(doc(db, 'users', userCredential.user.uid), {
-          name,
-          email,
-          role,
-          createdAt: new Date().toISOString(),
-        });
+        response = await authApi.register({ name, email, password, role });
       }
-    } catch (err: any) {
-      if (err.code === 'auth/operation-not-allowed') {
-        setError('Email/Password login is not enabled in Firebase Console. Please enable it or use Google Sign-In.');
-      } else {
-        setError(err.message);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setLoading(true);
-    setError('');
-    const provider = new GoogleAuthProvider();
-    try {
-      const result = await signInWithPopup(auth, provider);
-      const userDoc = await getDoc(doc(db, 'users', result.user.uid));
-      
-      // If new user via Google, use the currently selected role in the UI
-      if (!userDoc.exists()) {
-        await setDoc(doc(db, 'users', result.user.uid), {
-          name: result.user.displayName || 'Google User',
-          email: result.user.email,
-          role: role, // Uses the 'policyholder' or 'assessor' state from the UI
-          createdAt: new Date().toISOString(),
-        });
-      }
+      localStorage.setItem('token', response.token);
+      onLogin(response.user);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -186,35 +156,37 @@ export default function Auth() {
             </div>
           </div>
 
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Select Your Role</label>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setRole('policyholder')}
-                className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all ${
-                  role === 'policyholder' 
-                    ? 'bg-zinc-900 border-zinc-900 text-white' 
-                    : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
-                }`}
-              >
-                <Car className="w-4 h-4" />
-                <span className="text-sm font-medium">Policyholder</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRole('assessor')}
-                className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all ${
-                  role === 'assessor' 
-                    ? 'bg-zinc-900 border-zinc-900 text-white' 
-                    : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
-                }`}
-              >
-                <Shield className="w-4 h-4" />
-                <span className="text-sm font-medium">Assessor</span>
-              </button>
+          {!isLogin && (
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Select Your Role</label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRole('policyholder')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all ${
+                    role === 'policyholder' 
+                      ? 'bg-zinc-900 border-zinc-900 text-white' 
+                      : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
+                  }`}
+                >
+                  <Car className="w-4 h-4" />
+                  <span className="text-sm font-medium">Policyholder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('assessor')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all ${
+                    role === 'assessor' 
+                      ? 'bg-zinc-900 border-zinc-900 text-white' 
+                      : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
+                  }`}
+                >
+                  <Shield className="w-4 h-4" />
+                  <span className="text-sm font-medium">Assessor</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {error && <p className="text-red-500 text-xs mt-2">{error}</p>}
 
@@ -225,42 +197,6 @@ export default function Auth() {
           >
             {loading && <Loader2 className="w-4 h-4 animate-spin" />}
             {isLogin ? 'Sign In' : 'Create Account'}
-          </button>
-
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-zinc-200"></div>
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-white px-2 text-zinc-500">Or continue with</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={loading}
-            className="w-full py-3 bg-white border border-zinc-200 text-zinc-900 rounded-xl font-semibold hover:bg-zinc-50 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-          >
-            <svg className="w-5 h-5" viewBox="0 0 24 24">
-              <path
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                fill="#4285F4"
-              />
-              <path
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                fill="#34A853"
-              />
-              <path
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                fill="#FBBC05"
-              />
-              <path
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.66l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                fill="#EA4335"
-              />
-            </svg>
-            Google
           </button>
         </form>
 

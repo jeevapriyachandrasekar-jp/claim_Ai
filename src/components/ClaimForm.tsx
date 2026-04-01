@@ -1,7 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { User } from 'firebase/auth';
-import { collection, addDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { claimApi, uploadApi } from '../lib/api';
 import { 
   X, 
   ChevronRight, 
@@ -11,14 +9,17 @@ import {
   Upload, 
   Loader2, 
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { analyzeClaim, AIAnalysisResult } from '../services/aiService';
 import { cn, formatCurrency } from '../lib/utils';
+import { toast } from 'sonner';
+import { GoogleGenAI } from "@google/genai";
 
 interface ClaimFormProps {
-  user: User;
+  user: any;
   onClose: () => void;
 }
 
@@ -26,6 +27,7 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
   const [step, setStep] = useState(1);
   const [description, setDescription] = useState('');
   const [images, setImages] = useState<string[]>([]);
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [firText, setFirText] = useState('');
   const [loading, setLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AIAnalysisResult | null>(null);
@@ -35,7 +37,10 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
     const files = e.target.files;
     if (!files) return;
 
-    Array.from(files).forEach((file: File) => {
+    const newFiles = Array.from(files);
+    setImageFiles(prev => [...prev, ...newFiles]);
+
+    newFiles.forEach((file: File) => {
       const reader = new FileReader();
       reader.onloadend = () => {
         const result = reader.result;
@@ -49,14 +54,16 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
 
   const handleSubmit = async () => {
     setLoading(true);
+    const toastId = toast.loading("AI is analyzing your claim...");
     try {
       // 1. Run AI Analysis
       const result = await analyzeClaim(description, firText, images);
       setAiResult(result);
       setStep(4); // Move to review step
+      toast.success("AI Analysis complete!", { id: toastId });
     } catch (error) {
       console.error(error);
-      alert("AI analysis failed. Please try again.");
+      toast.error("AI analysis failed. Please try again.", { id: toastId });
     } finally {
       setLoading(false);
     }
@@ -65,20 +72,27 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
   const saveClaim = async () => {
     if (!aiResult) return;
     setLoading(true);
+    const toastId = toast.loading("Submitting your claim...");
     try {
-      await addDoc(collection(db, 'claims'), {
-        userId: user.uid,
-        userName: user.displayName || 'Anonymous',
+      // 1. Upload images first
+      const { urls } = await uploadApi.upload(imageFiles);
+
+      // 2. Save claim
+      await claimApi.create({
+        userId: user.id,
+        userName: user.name || 'Anonymous',
         description,
-        images,
+        images: urls,
         firText,
         aiResults: aiResult,
         status: 'pending',
         createdAt: new Date().toISOString()
       });
+      toast.success("Claim filed successfully!", { id: toastId });
       onClose();
     } catch (error) {
       console.error(error);
+      toast.error("Failed to save claim. Please try again.", { id: toastId });
     } finally {
       setLoading(false);
     }
@@ -122,7 +136,32 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
               className="space-y-6"
             >
               <div className="space-y-2">
-                <label className="text-sm font-bold text-zinc-500 uppercase tracking-wider">Accident Description</label>
+                <div className="flex justify-between items-center">
+                  <label className="text-sm font-bold text-zinc-500 uppercase tracking-wider">Accident Description</label>
+                  <button 
+                    onClick={async () => {
+                      if (!description.trim()) {
+                        toast.error("Please enter some details first.");
+                        return;
+                      }
+                      const toastId = toast.loading("AI is analyzing your description...");
+                      try {
+                        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+                        const response = await ai.models.generateContent({
+                          model: "gemini-3-flash-preview",
+                          contents: `Based on this accident description, what other specific details should the user add to make the insurance claim more robust? (e.g. weather, speed, witnesses, exact time, road conditions). Description: ${description}`,
+                        });
+                        toast.success("AI Suggestions ready!", { id: toastId });
+                        alert(`AI Suggestions to improve your description:\n\n${response.text}`);
+                      } catch (e) {
+                        toast.error("Failed to get suggestions.", { id: toastId });
+                      }
+                    }}
+                    className="text-[10px] font-bold text-amber-600 hover:text-amber-700 flex items-center gap-1 uppercase tracking-widest"
+                  >
+                    <Sparkles className="w-3 h-3" /> AI Help
+                  </button>
+                </div>
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
@@ -154,7 +193,10 @@ export default function ClaimForm({ user, onClose }: ClaimFormProps) {
                     <div key={i} className="aspect-square rounded-2xl overflow-hidden border border-zinc-200 relative group">
                       <img src={img} alt="Damage" className="w-full h-full object-cover" />
                       <button 
-                        onClick={() => setImages(prev => prev.filter((_, idx) => idx !== i))}
+                        onClick={() => {
+                          setImages(prev => prev.filter((_, idx) => idx !== i));
+                          setImageFiles(prev => prev.filter((_, idx) => idx !== i));
+                        }}
                         className="absolute top-2 right-2 p-1.5 bg-red-500 text-white rounded-full opacity-0 group-hover:opacity-100 transition-all"
                       >
                         <X className="w-3 h-3" />

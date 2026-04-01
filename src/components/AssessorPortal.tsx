@@ -1,14 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User } from 'firebase/auth';
-import { 
-  collection, 
-  query, 
-  onSnapshot, 
-  updateDoc, 
-  doc,
-  orderBy
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { claimApi } from '../lib/api';
 import { 
   Shield, 
   Search, 
@@ -24,11 +15,20 @@ import {
   ArrowDownRight,
   UserCircle,
   FileText,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Zap,
+  ShieldCheck,
+  BarChart3,
+  Sparkles,
+  Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { format } from 'date-fns';
 import { cn, formatCurrency } from '../lib/utils';
+import { toast } from 'sonner';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { GoogleGenAI } from "@google/genai";
+import ReactMarkdown from 'react-markdown';
 
 interface Claim {
   id: string;
@@ -49,46 +49,97 @@ interface Claim {
   feedback?: string;
 }
 
-export default function AssessorPortal({ user }: { user: User }) {
+export default function AssessorPortal({ user, onLogout }: { user: any, onLogout: () => void }) {
   const [claims, setClaims] = useState<Claim[]>([]);
   const [selectedClaim, setSelectedClaim] = useState<Claim | null>(null);
   const [feedback, setFeedback] = useState('');
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
+  const generateAISummary = async (claim: Claim) => {
+    setSummaryLoading(true);
+    setAiSummary(null);
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: `Summarize the AI analysis for this insurance claim.
+Claimant: ${claim.userName}
+Description: ${claim.description}
+AI Findings: ${claim.aiResults.explanation}
+Consistency Score: ${claim.aiResults.consistencyScore}%
+Fraud Risk: ${claim.aiResults.fraudRiskScore}%
+Damage Regions: ${claim.aiResults.damageRegions.join(', ')}
+Predicted Amount: ${formatCurrency(claim.aiResults.predictedAmount)}
+Provide a concise, professional summary for an insurance assessor, highlighting any red flags or key justifications for the predicted amount.`,
+      });
+      setAiSummary(response.text || "No summary generated.");
+    } catch (error) {
+      console.error('Failed to generate AI summary', error);
+      setAiSummary("Failed to generate AI summary.");
+    } finally {
+      setSummaryLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const q = query(collection(db, 'claims'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setClaims(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Claim)));
-    });
-    return () => unsubscribe();
+    if (selectedClaim) {
+      generateAISummary(selectedClaim);
+    } else {
+      setAiSummary(null);
+    }
+  }, [selectedClaim?.id]);
+
+  const fetchClaims = async () => {
+    try {
+      const cls = await claimApi.list();
+      setClaims(cls);
+    } catch (error) {
+      console.error('Failed to fetch claims', error);
+    }
+  };
+
+  useEffect(() => {
+    fetchClaims();
+    const interval = setInterval(fetchClaims, 5000);
+    return () => clearInterval(interval);
   }, []);
 
   const handleDecision = async (status: 'approved' | 'rejected') => {
     if (!selectedClaim) return;
     if (status === 'rejected' && !feedback) {
-      alert('Feedback is mandatory for rejection');
+      toast.error('Feedback is mandatory for rejection');
       return;
     }
 
     setLoading(true);
+    const toastId = toast.loading(`Processing ${status === 'approved' ? 'approval' : 'rejection'}...`);
     try {
-      await updateDoc(doc(db, 'claims', selectedClaim.id), {
+      await claimApi.update(selectedClaim.id, {
         status,
-        feedback: status === 'rejected' ? feedback : null,
-        assessedAt: new Date().toISOString(),
-        assessorId: user.uid
+        feedback: status === 'rejected' ? feedback : null
       });
+      toast.success(`Claim ${status === 'approved' ? 'approved' : 'rejected'} successfully!`, { id: toastId });
       setSelectedClaim(null);
       setFeedback('');
+      fetchClaims();
     } catch (error) {
       console.error(error);
+      toast.error("Failed to update claim status.", { id: toastId });
     } finally {
       setLoading(false);
     }
   };
 
   const filteredClaims = claims.filter(c => filter === 'all' || c.status === filter);
+
+  const chartData = [
+    { name: 'Pending', count: claims.filter(c => c.status === 'pending').length, color: '#3b82f6' },
+    { name: 'Approved', count: claims.filter(c => c.status === 'approved').length, color: '#22c55e' },
+    { name: 'Rejected', count: claims.filter(c => c.status === 'rejected').length, color: '#ef4444' },
+  ];
 
   return (
     <div className="min-h-screen bg-zinc-50 flex">
@@ -117,12 +168,12 @@ export default function AssessorPortal({ user }: { user: User }) {
               <UserCircle className="w-5 h-5 text-white" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold text-zinc-900 truncate">Officer {user.displayName?.split(' ')[0]}</p>
+              <p className="text-sm font-semibold text-zinc-900 truncate">Officer {user.name?.split(' ')[0]}</p>
               <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Assessor</p>
             </div>
           </div>
           <button
-            onClick={() => auth.signOut()}
+            onClick={onLogout}
             className="w-full flex items-center gap-3 px-4 py-3 text-red-500 hover:bg-red-50 rounded-xl transition-all"
           >
             <LogOut className="w-5 h-5" />
@@ -160,29 +211,56 @@ export default function AssessorPortal({ user }: { user: User }) {
           </div>
         </header>
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          {[
-            { label: 'Total Claims', value: claims.length, icon: ClipboardList, color: 'zinc' },
-            { label: 'High Risk', value: claims.filter(c => c.aiResults.fraudRiskScore > 70).length, icon: AlertCircle, color: 'red' },
-            { label: 'Pending', value: claims.filter(c => c.status === 'pending').length, icon: Clock, color: 'blue' },
-            { label: 'Settled', value: claims.filter(c => c.status === 'approved').length, icon: CheckCircle2, color: 'green' },
-          ].map((stat, i) => (
-            <div key={i} className="bg-white p-6 rounded-2xl border border-zinc-100 shadow-sm">
-              <div className="flex justify-between items-start mb-4">
-                <div className={cn(
-                  "w-10 h-10 rounded-lg flex items-center justify-center",
-                  stat.color === 'red' ? "bg-red-50 text-red-600" :
-                  stat.color === 'blue' ? "bg-blue-50 text-blue-600" :
-                  stat.color === 'green' ? "bg-green-50 text-green-600" : "bg-zinc-50 text-zinc-600"
-                )}>
-                  <stat.icon className="w-5 h-5" />
+        {/* Stats & Chart Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-8">
+          <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6">
+            {[
+              { label: 'Total Claims', value: claims.length, icon: ClipboardList, color: 'zinc' },
+              { label: 'High Risk', value: claims.filter(c => c.aiResults.fraudRiskScore > 70).length, icon: AlertCircle, color: 'red' },
+              { label: 'Pending', value: claims.filter(c => c.status === 'pending').length, icon: Clock, color: 'blue' },
+              { label: 'Settled', value: claims.filter(c => c.status === 'approved').length, icon: CheckCircle2, color: 'green' },
+            ].map((stat, i) => (
+              <div key={i} className="bg-white p-6 rounded-2xl border border-zinc-100 shadow-sm">
+                <div className="flex justify-between items-start mb-4">
+                  <div className={cn(
+                    "w-10 h-10 rounded-lg flex items-center justify-center",
+                    stat.color === 'red' ? "bg-red-50 text-red-600" :
+                    stat.color === 'blue' ? "bg-blue-50 text-blue-600" :
+                    stat.color === 'green' ? "bg-green-50 text-green-600" : "bg-zinc-50 text-zinc-600"
+                  )}>
+                    <stat.icon className="w-5 h-5" />
+                  </div>
                 </div>
+                <p className="text-2xl font-bold text-zinc-900">{stat.value}</p>
+                <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest mt-1">{stat.label}</p>
               </div>
-              <p className="text-2xl font-bold text-zinc-900">{stat.value}</p>
-              <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest mt-1">{stat.label}</p>
+            ))}
+          </div>
+          
+          <div className="bg-white p-6 rounded-2xl border border-zinc-100 shadow-sm flex flex-col">
+            <div className="flex items-center gap-2 mb-6">
+              <BarChart3 className="w-5 h-5 text-zinc-400" />
+              <h3 className="text-sm font-bold text-zinc-900 uppercase tracking-wider">Status Overview</h3>
             </div>
-          ))}
+            <div className="flex-1 min-h-[200px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f1f1" />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 600 }} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10 }} />
+                  <Tooltip 
+                    cursor={{ fill: '#f8f8f8' }}
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
+                  />
+                  <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+                    {chartData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
         </div>
 
         {/* Claims Table/List */}
@@ -299,6 +377,45 @@ export default function AssessorPortal({ user }: { user: User }) {
                   </div>
                 </div>
 
+                {/* AI Executive Summary */}
+                <div className="bg-amber-50 border border-amber-100 p-8 rounded-[2rem] space-y-4 relative overflow-hidden">
+                  <div className="absolute top-0 right-0 p-4 opacity-10 pointer-events-none">
+                    <Sparkles className="w-24 h-24 text-amber-900" />
+                  </div>
+                  
+                  <div className="flex items-center justify-between relative z-10">
+                    <h3 className="text-xs font-bold text-amber-900 uppercase tracking-widest flex items-center gap-2">
+                      <Sparkles className="w-4 h-4" /> AI Executive Summary
+                    </h3>
+                    <div className="flex items-center gap-3">
+                      {summaryLoading && <Loader2 className="w-4 h-4 animate-spin text-amber-600" />}
+                      <button 
+                        onClick={() => selectedClaim && generateAISummary(selectedClaim)}
+                        disabled={summaryLoading}
+                        className="text-[10px] font-bold text-amber-700 hover:text-amber-900 uppercase tracking-widest flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <Zap className="w-3 h-3" /> Refresh
+                      </button>
+                    </div>
+                  </div>
+                  
+                  <div className="text-sm text-amber-900/90 leading-relaxed relative z-10">
+                    {summaryLoading ? (
+                      <div className="space-y-2">
+                        <div className="h-4 bg-amber-200/50 rounded animate-pulse w-3/4" />
+                        <div className="h-4 bg-amber-200/50 rounded animate-pulse w-full" />
+                        <div className="h-4 bg-amber-200/50 rounded animate-pulse w-5/6" />
+                      </div>
+                    ) : aiSummary ? (
+                      <div className="markdown-body prose prose-amber max-w-none">
+                        <ReactMarkdown>{aiSummary}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="italic text-amber-700/60">AI summary not available. Click refresh to generate.</p>
+                    )}
+                  </div>
+                </div>
+
                 {/* Description & FIR */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                   <div className="space-y-3">
@@ -310,9 +427,32 @@ export default function AssessorPortal({ user }: { user: User }) {
                     </div>
                   </div>
                   <div className="space-y-3">
-                    <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-widest flex items-center gap-2">
-                      <Shield className="w-4 h-4" /> FIR Documentation
-                    </h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-widest flex items-center gap-2">
+                        <Shield className="w-4 h-4" /> FIR Documentation
+                      </h3>
+                      {selectedClaim.firText && (
+                        <button 
+                          onClick={async () => {
+                            const toastId = toast.loading("AI is summarizing FIR...");
+                            try {
+                              const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+                              const response = await ai.models.generateContent({
+                                model: "gemini-3-flash-preview",
+                                contents: `Summarize this FIR text for an insurance assessor. Highlight key facts like date, location, parties involved, and damage described: ${selectedClaim.firText}`,
+                              });
+                              toast.success("Summary ready!", { id: toastId });
+                              alert(`AI Summary of FIR:\n\n${response.text}`);
+                            } catch (e) {
+                              toast.error("Failed to summarize.", { id: toastId });
+                            }
+                          }}
+                          className="text-[10px] font-bold text-amber-600 hover:text-amber-700 flex items-center gap-1 uppercase tracking-widest"
+                        >
+                          <Sparkles className="w-3 h-3" /> Summarize
+                        </button>
+                      )}
+                    </div>
                     <div className="p-4 bg-zinc-50 rounded-2xl border border-zinc-100 text-sm text-zinc-600 leading-relaxed">
                       {selectedClaim.firText || "No FIR text provided."}
                     </div>
